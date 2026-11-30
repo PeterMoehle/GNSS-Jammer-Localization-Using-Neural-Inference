@@ -20,13 +20,36 @@ Note: For data creation using google colab:
 ## Goal: Create the data. Simpler pipeline than in 'scripts_data'. Using only predefined scenes.
 
 ### Todo:
+- Currently we can sample a random scene at the beginning. But we need it for each episode. And therefore also store each individual terrain map instead of the one single. (or maybe more performant, we store the whole scene properly in the dataset and store for each entry the roi and then can compute the relevant map on the fly? --> if the data is otherwise to big in size)
+  - "Add_Measurement Bugfix and rnd ROI per Scene per Episode"
 - Create supernode out of wcl information (prob in dataloader) and integrate it into the node structure
 - Angles that have been used in baseline paper: $[\sin\theta, \cos\theta, \sin\phi, \cos\phi]$
 - Improve pipeline - using OSM-To-Sionna and street information as walkable area --> scripts_data
 
+
+Later: 
+- varying jammer power, 
+- Whatever this is: Because antennas are isotropic (pattern="iso"), swap TX and RX in PathSolver: place the $N$ stationary sensors as TX and all $T$ trajectory points (plus extra candidate points) as RX in a single PathSolver call per episode. This cuts ray-tracing calls by ~4–8× and lets you reuse one RT pass across multiple sampled sensor layouts.
+- Data should be stored as one big file, including the dataconfig
+
 ---
 
 ## generate_data: Creates data for a single scene. With changing sensor positions. Storing it as HDF5
+
+### Usage
+One call generates one scene. Every `DataConfig` field is a command line option (`--help` lists them); options override the values of an optional `--config` JSON file.
+
+```
+python data/generate_data.py --config data/config.json --scene-name munich --roi-mode random --episodes 500 --output-name munich_train.h5
+```
+
+- `--roi-mode random` samples a new ROI per episode, `auto` uses the scene centre and `manual` uses `--roi-center-xy-m X Y`. Every mode stores one map per episode.
+- `--no-diffraction` switches diffraction off (default: on).
+- `--sensor-placement` accepts `spread`, `random` or `lhs`.
+- Ray tracing results are checkpointed to `<output>.links.npz` every `--chunk-episodes` episodes. Rerunning the same command after a crash continues from the checkpoint; a checkpoint from a different configuration is ignored.
+- The dataset is written to `<output>.partial.h5` and renamed when complete, so an existing `.h5` file is always a finished dataset.
+- Walkable ground is the terrain mesh (the shape with the largest footprint), which makes scenes with hills such as `san_francisco` usable.
+- `generate_multi_scene_dataset(...)` still generates several scenes with fixed settings from Python.
 
 
 ### Data-Pipeline:
@@ -66,3 +89,45 @@ Note: For data creation using google colab:
 
 ### Features unavailable out of simulation:
 - num_paths / path_gain_linear / path_gain_db
+
+
+---
+## Datasets
+Notes: Within the scenes ROI we should always have a bit of puffer zone for diffraction
+Notes: For Multi Scene Dataset we should sample relative to city size. But capped, otherwise most of the data will just be 2 cities...
+Note: Maybe we have to do the  again and include tags for highway and railway (extract_osm_bbox, so street centerlines, pedestrian zones, and plazas are included...) 
+Note: Extract Building and water polygons from walkable areas so sensors dont spawn there
+Note: We should build a walkable mask for a scene once and then store it as well
+
+1. Single Scene Dataset
+Single Scene - Munich / Berlin; L1 Frequency; Mixture of 3 sensor placements (farthest_spread, lhs, uniform rnd); Jammer routing via street_information; speed fixes 5m/s; SensorPlacement on Streets; ROI_Size 1 km; 5.000 episodes;
+--> Most critical: Num_Sensors. Maybe better to have a range of 10-40 per scene? Should we have them fixed or at random positions?
+--> Test is a set of episodes in the same city
+--> Lets generate and train on 100 sensors and in test we can reduce the amount of sensors and see what is happening if we suddenly retrieve less data
+
+2. Multi Scene Dataset
+
+3. Faster Jammer
+
+4. Different amount of sensors
+
+3. Lithuania - OutOfDistribution Data
+
+
+
+Question: Couldnt we generate within a scene 100 sensors 
+
+
+---
+
+Important Fix:
+Regenerate OSM Prep and Scenebaking (but osm only).
+Reason: We excluded highway information (streets...), but we need them.
+
+Solution:
+- Remove Cached prepared osm if exist: rm -rf workspace_inputs/osm/prepared/germany
+- Download the raw data via uv run sripts_data/01_sync_externals.py --> Comment out line 37 and 38, so it will download germany and lithuania
+- Reexecute osm preperation: uv run sripts_data/02_prepare_osm_batched.py
+- Reexecute scene baking !!! but with flag for osm only... uv run scripts/bake_scenes.py --osm-only
+- Reexecute scene baking !!! but with flag for precomputing walkable area only... uv run scripts/bake_scenes.py --walkable-only
+- Verification: grep -E 'k="(highway|railway)"' workspace_inputs/baked_scenes/<your_city_name>/osm/map.osm | head -n 10

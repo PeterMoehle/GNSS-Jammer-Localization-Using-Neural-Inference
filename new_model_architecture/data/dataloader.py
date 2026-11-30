@@ -1,6 +1,5 @@
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
 
 import h5py
 import torch
@@ -24,19 +23,19 @@ class SionnaMultiSceneDataset(Dataset):
         load_engineered_features: bool = True,
     ):
         super().__init__()
-        self.filepaths: list[Path] = [Path(p) for p in filepaths]
-        self.rssi_key: str = rssi_key
-        self.load_engineered_features: bool = load_engineered_features
+        self.filepaths = [Path(p) for p in filepaths]
+        self.rssi_key = rssi_key
+        self.load_engineered_features = load_engineered_features
 
         # Build index mapping global_sample_idx -> (file_idx, episode_idx)
-        self.index_map: list[Any] = []
-        self.file_shapes: list[Any] = []
+        self.index_map = []
+        self.file_shapes = []
 
-        for f_idx, path in enumerate[Path](self.filepaths):
+        for f_idx, path in enumerate(self.filepaths):
             with h5py.File(path, "r") as f:
-                n_episodes: int = f["sensors/positions"].shape[0]
-                n_steps: int = f["jammer/positions"].shape[1]
-                n_sensors: int = f["sensors/positions"].shape[1]
+                n_episodes = f["sensors/positions"].shape[0]
+                n_steps = f["jammer/positions"].shape[1]
+                n_sensors = f["sensors/positions"].shape[1]
 
                 self.file_shapes.append((n_episodes, n_steps, n_sensors))
                 for ep_idx in range(n_episodes):
@@ -194,7 +193,7 @@ if __name__ == "__main__":
         print(f"Batch object:                {batch}")
         print(f"Number of graphs in batch:   {batch.num_graphs}")
         print(f"Combined Nodes shape (x):    {batch.x.shape} -> (Batch_Size * N, 3)")
-        print(f"RSSI shape:                  {batch.rssi.shape} -> (Batch_Size, T, N)") # the noise level
+        print(f"RSSI shape:                  {batch.rssi.shape} -> (Batch_Size, T, N)")
         if hasattr(batch, "wcl_pos") and batch.wcl_pos is not None:
             print(f"WCL Positions shape:         {batch.wcl_pos.shape} -> (Batch_Size, T, 3)")
             print(f"Dist to WCL shape:           {batch.dist_to_wcl.shape} -> (Batch_Size, T, N)")
@@ -203,10 +202,6 @@ if __name__ == "__main__":
         print(f"Target Jammer Pos shape:     {batch.y_pos.shape} -> (Batch_Size, T, 3)")
         break
 
-    for batch in train_loader:
-        for i in batch:
-            print(i)
-        break
     # Recommended GNSS structure:
     # node_dynamic_features = torch.stack([
     #     batch.rssi,
