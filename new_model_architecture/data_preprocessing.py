@@ -1,6 +1,7 @@
 """
 Contains functions to preprocess the data for training, so main isn't very cluttered
 """
+import os
 from pathlib import Path
 
 import torch
@@ -12,7 +13,7 @@ from new_model_architecture.data.dataloader import (
     SnapshotDataset,
 )
 from new_model_architecture.settings import settings
-import os
+
 
 def _load_dataset(filepaths: list[str |Path])-> SionnaMultiSceneDataset:
     """

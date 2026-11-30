@@ -1,10 +1,10 @@
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence, Union
 
 import h5py
 import torch
 from torch.utils.data import Dataset
-from torch_geometric.data import Batch, Data
+from torch_geometric.data import Data
 from torch_geometric.loader import DataLoader
 
 
@@ -18,7 +18,7 @@ class SionnaMultiSceneDataset(Dataset):
 
     def __init__(
         self,
-        filepaths: Sequence[Union[str, Path]],
+        filepaths: Sequence[str | Path],
         rssi_key: str = "rssi_dbm_clamped",
         load_engineered_features: bool = True,
     ):
