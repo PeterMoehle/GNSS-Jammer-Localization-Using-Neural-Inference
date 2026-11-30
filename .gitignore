@@ -1,6 +1,6 @@
 network_jamming
-**/data/*
 
+*.h5
 sionna_command.txt
 
 gnn-jamming-source-localization/results/
