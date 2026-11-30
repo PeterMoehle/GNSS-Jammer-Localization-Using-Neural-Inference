@@ -10,7 +10,7 @@ class TrainingSettings(BaseSettings):
     BATCH_SIZE: int = 8
     LEARNING_RATE: float = 0.0006703373871168542
     WEIGHT_DECAY: float = 0.00001
-    NUM_EPOCHS: int = 50
+    NUM_EPOCHS: int = 1
     VAL_DISCRITE_COEFF: float = 0.1
     TEST_DISCRITE_COEFF: float = 0.1
     RUN_PATH: str = "runs"
@@ -33,12 +33,39 @@ class ValTestSettings(BaseSettings):
     RESUME: bool = False
     INFERENCE: bool = False 
 
+class WandBSettings(BaseSettings):
+    WANDB_ENTITY: str = "lorenzpfei-thws-w-rzburg"
+    WANDB_PROJECT: str = "GNSS"
+
 class Settings(
     TrainingSettings,
     ModelArchitectureSettings,
-    ValTestSettings
+    ValTestSettings,
+    WandBSettings
 ):
     model_config = SettingsConfigDict(env_file="config.env")
+
+    def to_wandb_config(self) -> dict[str, int | float | str]:
+        return self.model_dump(
+            include={
+                "BATCH_SIZE",
+                "LEARNING_RATE",
+                "WEIGHT_DECAY",
+                "NUM_EPOCHS",
+                "VAL_DISCRITE_COEFF",
+                "TEST_DISCRITE_COEFF",
+                "PATIENCE",
+                "MODEL_TYPE",
+                "IN_CHANNELS",
+                "OUT_CHANNELS",
+                "HIDDEN_CHANNELS",
+                "NUM_LAYERS",
+                "NUM_HEADS",
+                "OUT_FEATURES",
+                "DROPOUT_RATE",
+            }
+        )
+    
 
 
 settings: Settings = Settings()
