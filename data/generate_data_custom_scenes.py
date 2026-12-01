@@ -29,12 +29,12 @@ import drjit as dr
 import h5py
 import mitsuba as mi
 import numpy as np
-import sionna.rt as rt
 from scipy.ndimage import binary_closing, binary_erosion, label
 from scipy.optimize import linear_sum_assignment
 from scipy.spatial import cKDTree
 from scipy.spatial.distance import cdist
 from scipy.stats import qmc
+from sionna import rt
 from sionna.rt import PathSolver, PlanarArray, Receiver, Transmitter, load_scene
 from tqdm import tqdm
 

@@ -7,11 +7,10 @@ python sionna_dataset.py \
     --output-name experiment_002.h5
 """
 
-from sionna.rt.scene import Scene
-
-
 import argparse
+import gc
 import json
+import sys
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from time import perf_counter
@@ -21,13 +20,13 @@ import drjit as dr
 import h5py
 import mitsuba as mi
 import numpy as np
-import sionna.rt as rt
 from scipy.ndimage import binary_erosion, label
 from scipy.spatial import cKDTree
+from sionna import rt
 from sionna.rt import PathSolver, PlanarArray, Receiver, Transmitter, load_scene
+from sionna.rt.scene import Scene
 from tqdm import tqdm
-import sys
-import gc
+
 
 @dataclass(frozen=True)
 class DataConfig:
@@ -479,11 +478,10 @@ def main(argv=None) -> Path:
     return output
 
 
-import json
-from dataclasses import asdict
 from pathlib import Path
-import h5py
+
 import numpy as np
+
 
 def compute_wcl_position(sensors: np.ndarray, rssi: np.ndarray, detected: np.ndarray) -> np.ndarray:
     """ Calc. WCL per Episode and TimeStep """

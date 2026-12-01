@@ -3,6 +3,8 @@ network_jamming
 *.h5
 sionna_command.txt
 
+wandb/
+
 gnn-jamming-source-localization/results/
 # Python
 __pycache__/

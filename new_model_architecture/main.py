@@ -9,9 +9,10 @@ from pathlib import Path
 import torch
 from torch import nn
 from torch.optim.lr_scheduler import OneCycleLR
-from torchinfo import summary
 from torch_geometric.utils import degree
+from torchinfo import summary
 
+import wandb
 from new_model_architecture.data_preprocessing import load_dataloader_v1
 from new_model_architecture.model import GNN
 from new_model_architecture.settings import settings
@@ -27,6 +28,11 @@ training_folder: Path = set_training_folder(Path(settings.RUN_PATH))
 
 
 configure_logging(log_file_path=training_folder / "training.log")
+run = wandb.init(
+    entity=settings.WANDB_ENTITY,
+    project=settings.WANDB_PROJECT,
+    config=settings.to_wandb_config(),
+)
 
 logger = logging.getLogger(__name__)
 
@@ -130,6 +136,7 @@ for epoch in range(start_epoch, settings.NUM_EPOCHS):
     )
 
     logger.info(f"Epoch {epoch}, Train Loss: {avg_loss:.4f}, Validation Loss: {val_loss:.4f}")
+    run.log(data={"epoch": epoch, "train_loss": avg_loss, "val_loss": val_loss})
     if val_loss < lowest_val_loss:
         patience_counter = 0
         lowest_val_loss = val_loss
@@ -147,9 +154,13 @@ for epoch in range(start_epoch, settings.NUM_EPOCHS):
         logger.info(f"No improvement in validation loss. Current: {val_loss:.4f}, Best: {lowest_val_loss:.4f}")
         patience_counter += 1
         if patience_counter >= settings.PATIENCE:
+            run.log(data={"early_stopping_triggered": True, "epoch": epoch})
             logger.info(f"Early stopping triggered after {settings.PATIENCE} epochs without improvement.")
             break
+else:
+    logger.info("Training completed without triggering early stopping.")
 
 save_model_path = training_folder / "final_model.pth"
 torch.save(model.state_dict(), save_model_path)
 logger.info(f"Final model saved at: {save_model_path}")
+run.log(data={"final_model_saved": True, "model_path": str(save_model_path)})

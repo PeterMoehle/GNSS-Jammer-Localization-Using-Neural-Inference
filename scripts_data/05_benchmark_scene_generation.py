@@ -89,7 +89,6 @@ import argparse
 import gc
 import json
 import math
-import shutil
 import subprocess
 import sys
 import tempfile
