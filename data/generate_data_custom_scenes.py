@@ -46,7 +46,8 @@ class DataConfig:
     scene_name: str = "würzburg"
     baked_scenes_dir: Path = Path("workspace_inputs/baked_scenes")
     frequency_hz: float = 1.57542e9
-    tx_power_dbm: float = 20.0
+    tx_power_min_dbm: float = 10.0
+    tx_power_max_dbm: float = 30.0
     sensitivity_dbm: float = -110.0
     rssi_noise_std_db: float = 0.0
     max_depth: int = 3
@@ -719,7 +720,8 @@ def simulate_links(
         Transmitter(
             name=f"tx_{i:03d}",
             position=tx_points[0, i].tolist(),
-            power_dbm=cfg.tx_power_dbm,
+            #power_dbm=cfg.tx_power_dbm,
+            power_dbm=cfg.tx_power_max_dbm
         )
         for i in range(n_tx)
     ]
@@ -805,6 +807,7 @@ def save_dataset(
     episode_modes: list[str],
     positions: np.ndarray,
     velocities: np.ndarray,
+    tx_power_dbm: np.ndarray,
     measurements: dict,
     rng: np.random.Generator,
     split_tag: str = "mixed",
@@ -813,8 +816,8 @@ def save_dataset(
     E, T, N = cfg.episodes, cfg.n_steps, cfg.n_sensors
     if sensors.shape != (E, N, 3) or positions.shape != (E, T, 3):
         raise ValueError("Unexpected sensor or jammer positions shape")
-    if velocities.shape != positions.shape or len(edges) != E:
-        raise ValueError("Unexpected velocities or number of graphs")
+    if velocities.shape != positions.shape or len(edges) != E or tx_power_dbm.shape != (E,):
+        raise ValueError("Unexpected velocities, tx_power_dbm, or number of graphs")
 
     edge_arrays = [np.asarray(edge, dtype=np.int64) for edge in edges]
     for edge in edge_arrays:
@@ -850,6 +853,7 @@ def save_dataset(
         "graph/edge_ptr": edge_ptr,
         "jammer/positions": positions,
         "jammer/velocities": velocities,
+        "jammer/tx_power_dbm": tx_power_dbm,
         "jammer/time_s": np.arange(T, dtype=np.float32) * cfg.dt_s,
         **{f"measurements/{name}": data for name, data in measurements.items()},
         "map/free": map_free,
@@ -946,6 +950,7 @@ def parse_config(argv=None) -> DataConfig:
     if (
         min(cfg.episodes, cfg.n_steps, cfg.n_sensors, cfg.batch_size, cfg.samples_per_src, cfg.max_num_paths_per_src, cfg.chunk_episodes) < 1
         or min(cfg.frequency_hz, cfg.dt_s, cfg.roi_half_size_m, cfg.grid_resolution_m) <= 0
+        or cfg.tx_power_min_dbm > cfg.tx_power_max_dbm
         or cfg.max_depth < 0
         or cfg.graph_neighbors < 0
         or cfg.erosion_iterations < 0
@@ -984,14 +989,18 @@ def add_measurements_with_mask(
     edges: list[np.ndarray],
     cfg: DataConfig,
     rng: np.random.Generator,
-) -> dict:
+) -> tuple[np.ndarray, dict]:
     E, T, N = links["path_gain_linear"].shape
     gain = links["path_gain_linear"]
     gain_db = np.full(gain.shape, np.nan, dtype=np.float32)
     np.log10(gain, where=gain > 0, out=gain_db)
     gain_db *= 10.0
 
-    rssi = cfg.tx_power_dbm + gain_db
+    tx_power_dbm = rng.uniform(
+        cfg.tx_power_min_dbm, cfg.tx_power_max_dbm, size=E
+    ).astype(np.float32)
+    rssi = tx_power_dbm[:, None, None] + gain_db
+
     if cfg.rssi_noise_std_db > 0:
         rssi += rng.normal(0, cfg.rssi_noise_std_db, size=gain.shape)
 
@@ -1021,7 +1030,7 @@ def add_measurements_with_mask(
     rssi_time_gradient = np.zeros((E, T, N), dtype=np.float32)
     rssi_time_gradient[:, 1:, :] = np.diff(rssi_dbm_clamped, axis=1)
 
-    return {
+    return tx_power_dbm, {
         **links,
         "path_gain_db": gain_db,
         "rssi_dbm": rssi_dbm_nan,
@@ -1055,10 +1064,10 @@ def generate_scene_dataset(cfg: DataConfig, split_tag: str = "mixed") -> Path:
     checkpoint = output_path(cfg).with_suffix(".links.npz")
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     links = simulate_links(scene, positions, sensors, cfg, checkpoint)
-    measurements = add_measurements_with_mask(links, sensors, edges, cfg, rng_meas)
+    tx_power_dbm, measurements = add_measurements_with_mask(links, sensors, edges, cfg, rng_meas)
 
     output = save_dataset(
-        cfg, grids, sensors, edges, episode_modes, positions, velocities, measurements, rng_save, split_tag=split_tag
+        cfg, grids, sensors, edges, episode_modes, positions, velocities, tx_power_dbm, measurements, rng_save, split_tag=split_tag
     )
     checkpoint.unlink(missing_ok=True)
     print(f"Saved [{split_tag}]: {output}")
@@ -1106,7 +1115,8 @@ def generate_multi_scene_dataset(
         cfg = DataConfig(
             scene_name=scene_name,
             frequency_hz=1.57542e9,
-            tx_power_dbm=20.0,
+            tx_power_min_dbm=10.0,
+            tx_power_max_dbm=30.0,
             sensitivity_dbm=-110.0,
             rssi_noise_std_db=0.0,
             max_depth=3,
