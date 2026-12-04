@@ -53,6 +53,9 @@ class DataConfig:
     samples_per_src: int = 20_000
     max_num_paths_per_src: int = 250_000
     batch_size: int = 8  # Kept for CLI/JSON config backwards compatibility (unused)
+    # Receivers per PathSolver call. Lower = less GPU memory, more calls (slower).
+    # Set >= the number of RX points (60 by default) for a single call per episode.
+    rx_chunk_size: int = 15
     roi_center_xy_m: tuple[float, float] = (0.0, 0.0)
     roi_half_size_m: float = 500.0
     grid_resolution_m: float = 2.0
@@ -231,7 +234,7 @@ def _raycast_grid(
     y_m: np.ndarray,
     terrain,
     cfg: DataConfig,
-    ray_batch_size: int = 1_000_000,
+    ray_batch_size: int = 250_000,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Top-down ray cast; returns (surface height, ground mask) with shape (len(y_m), len(x_m))."""
     bbox = scene.mi_scene.bbox()
@@ -554,7 +557,7 @@ def simulate_links(
         for key, dtype in (("path_gain_linear", np.float32), ("los", bool), ("num_paths", np.int32))
     }
     state = json.dumps(
-        {**asdict(cfg), "overwrite": None, "link_solver": "reciprocal_single_call_v1"},
+        {**asdict(cfg), "overwrite": None, "link_solver": "reciprocal_rx_chunked_v1"},
         default=str, sort_keys=True,
     )
     first = 0
@@ -572,6 +575,8 @@ def simulate_links(
     jammer_tx = N > T
     tx_points, rx_points = (positions, sensors) if jammer_tx else (sensors, positions)
     n_tx, n_rx = tx_points.shape[1], rx_points.shape[1]
+    chunk = max(1, min(cfg.rx_chunk_size, n_rx))
+    calls_per_episode = (n_rx + chunk - 1) // chunk
     tx_slots = [
         Transmitter(
             name=f"tx_{i:03d}",
@@ -585,7 +590,7 @@ def simulate_links(
             name=f"rx_{i:03d}",
             position=rx_points[0, i].tolist(),
         )
-        for i in range(n_rx)
+        for i in range(chunk)
     ]
     scene.add(tx_slots)
     scene.add(rx_slots)
@@ -605,33 +610,44 @@ def simulate_links(
                 for tx, pos in zip(tx_slots, tx_points[e]):
                     tx.position = mi.Point3f(*map(float, pos))
 
-                for rx, pos in zip(rx_slots, rx_points[e]):
-                    rx.position = mi.Point3f(*map(float, pos))
+                gain_e = np.zeros((n_rx, n_tx), np.float32)
+                los_e = np.zeros((n_rx, n_tx), bool)
+                count_e = np.zeros((n_rx, n_tx), np.int32)
+                for start in range(0, n_rx, chunk):
+                    batch = rx_points[e, start:start + chunk]
+                    k = len(batch)
+                    # Pad the last chunk so the number of RX slots stays constant.
+                    padded = np.concatenate([batch, np.repeat(batch[-1:], chunk - k, axis=0)])
+                    for rx, pos in zip(rx_slots, padded):
+                        rx.position = mi.Point3f(*map(float, pos))
 
-                paths = solver(
-                    scene,
-                    max_depth=cfg.max_depth,
-                    samples_per_src=cfg.samples_per_src,
-                    max_num_paths_per_src=cfg.max_num_paths_per_src,
-                    synthetic_array=True,
-                    los=True,
-                    specular_reflection=True,
-                    diffuse_reflection=False,
-                    refraction=False,
-                    diffraction=cfg.diffraction,
-                    seed=cfg.seed + e,
-                )
+                    paths = solver(
+                        scene,
+                        max_depth=cfg.max_depth,
+                        samples_per_src=cfg.samples_per_src,
+                        max_num_paths_per_src=cfg.max_num_paths_per_src,
+                        synthetic_array=True,
+                        los=True,
+                        specular_reflection=True,
+                        diffuse_reflection=False,
+                        refraction=False,
+                        diffraction=cfg.diffraction,
+                        seed=cfg.seed + e,
+                    )
+                    gain, los, count = _path_statistics(paths, n_rx=chunk, n_tx=n_tx)
+                    gain_e[start:start + k] = gain[:k]
+                    los_e[start:start + k] = los[:k]
+                    count_e[start:start + k] = count[:k]
+                    # Release GPU/Dr.Jit memory after every call.
+                    del paths
+                    dr.sync_thread()
+                    dr.flush_malloc_cache()
 
-                gain, los, count = _path_statistics(paths, n_rx=n_rx, n_tx=n_tx)
                 if jammer_tx:
-                    gain, los, count = gain.T, los.T, count.T
-                outputs["path_gain_linear"][e] = gain
-                outputs["los"][e] = los
-                outputs["num_paths"][e] = count
-                # Release GPU/Dr.Jit memory per episode (carried over from the previous generator).
-                del paths
-                dr.sync_thread()
-                dr.flush_malloc_cache()
+                    gain_e, los_e, count_e = gain_e.T, los_e.T, count_e.T
+                outputs["path_gain_linear"][e] = gain_e
+                outputs["los"][e] = los_e
+                outputs["num_paths"][e] = count_e
                 progress.update()
 
                 if checkpoint is not None and (e + 1) % cfg.chunk_episodes == 0 and e + 1 < E:
@@ -646,7 +662,8 @@ def simulate_links(
     done_episodes = max(1, E - first)
     print(
         f"Solver time: {elapsed:.2f} s | {1000 * elapsed / (done_episodes * T):.2f} ms/position"
-        f" | Calls: {done_episodes} ({'jammer' if jammer_tx else 'sensors'} transmit) | Backend: {mi.variant()}"
+        f" | Calls: {done_episodes * calls_per_episode} (rx_chunk={chunk}, {'jammer' if jammer_tx else 'sensors'} transmit)"
+        f" | Backend: {mi.variant()}"
     )
     return outputs
 
@@ -810,7 +827,7 @@ def parse_config(argv=None) -> DataConfig:
     cfg = DataConfig(**data)
 
     if (
-        min(cfg.episodes, cfg.n_steps, cfg.n_sensors, cfg.batch_size, cfg.samples_per_src, cfg.max_num_paths_per_src, cfg.chunk_episodes) < 1
+        min(cfg.episodes, cfg.n_steps, cfg.n_sensors, cfg.batch_size, cfg.rx_chunk_size, cfg.samples_per_src, cfg.max_num_paths_per_src, cfg.chunk_episodes) < 1
         or min(cfg.frequency_hz, cfg.dt_s, cfg.roi_half_size_m, cfg.grid_resolution_m) <= 0
         or cfg.tx_power_min_dbm > cfg.tx_power_max_dbm
         or cfg.max_depth < 0
@@ -937,12 +954,12 @@ def generate_scene_dataset(cfg: DataConfig, split_tag: str = "mixed") -> Path:
     return output
 
 
-# def main(argv=None) -> Path:
-#     cfg = parse_config(argv)
-#     output = output_path(cfg)
-#     if output.exists() and not cfg.overwrite:
-#         raise FileExistsError(f"{output} already exists (use --overwrite to replace it)")
-#     return generate_scene_dataset(cfg)
+def main(argv=None) -> Path:
+    cfg = parse_config(argv)
+    output = output_path(cfg)
+    if output.exists() and not cfg.overwrite:
+        raise FileExistsError(f"{output} already exists (use --overwrite to replace it)")
+    return generate_scene_dataset(cfg)
 
 
 def generate_multi_scene_dataset(
@@ -992,8 +1009,8 @@ def generate_multi_scene_dataset(
             grid_resolution_m=2.0,
             ground_tolerance_m=0.5,
             erosion_iterations=0,
-            include_parks_as_walkable=True, #KEPT FOR COMPATIBILITY, DOES NOT AFFECT ANYTHING
-            prefer_streets_for_jammer=True, #KEPT FOR COMPATIBILITY, DOES NOT AFFECT ANYTHING
+            include_parks_as_walkable=True,
+            prefer_streets_for_jammer=True,
             n_sensors=20,
             sensor_height_m=1.5,
             jammer_height_m=1.5,
@@ -1020,4 +1037,4 @@ def generate_multi_scene_dataset(
 
 
 if __name__ == "__main__":
-    generate_multi_scene_dataset()
+    main()
