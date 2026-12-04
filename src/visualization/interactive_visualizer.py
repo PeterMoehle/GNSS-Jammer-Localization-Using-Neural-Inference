@@ -223,7 +223,6 @@ def _render_sionna_scene(
     import mitsuba as mi
     from matplotlib import colormaps
     from sionna.rt import Camera, Receiver, Transmitter, load_scene
-
     from src.visualization.visualize_predictions import _resolve_scene_source
 
     scene_name = scene_override or predictions.get("scene_name")

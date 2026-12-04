@@ -24,9 +24,8 @@ warnings.filterwarnings('ignore', category=UserWarning)
 
 import math
 
-from torch_geometric.nn import global_mean_pool
-
 from src.prototypes.heatmap.settings import settings
+from torch_geometric.nn import global_mean_pool
 
 
 def sinusoidal_timestep_embedding(t: torch.Tensor, dim: int = 32) -> torch.Tensor:

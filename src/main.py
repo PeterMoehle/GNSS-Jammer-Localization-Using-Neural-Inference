@@ -8,7 +8,6 @@ import lightning.pytorch as pl
 import torch
 import yaml
 from lightning.pytorch.callbacks import ModelCheckpoint
-
 from src.data.gnss_runs import GNSSGraphDataModule
 from src.data.heatmap import HeatmapDataModule
 from src.models.gnss_runs import (

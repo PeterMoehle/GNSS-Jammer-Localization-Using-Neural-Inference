@@ -1,9 +1,8 @@
 import torch
+from src.models.gnss_flows import make_flow
 from torch import nn
 from torch_geometric.graphgym import init_weights
 from torch_geometric.nn import GAT, global_max_pool
-
-from src.models.gnss_flows import make_flow
 
 TRAINING_DEFAULTS = {
     "BATCH_SIZE": 8,

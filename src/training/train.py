@@ -4,9 +4,6 @@ from pathlib import Path
 import numpy as np
 import torch
 import torch.nn.functional as F
-from tqdm import tqdm
-from torchinfo import summary
-
 from src.data.data_preprocessing import load_heatmap_dataloaders
 from src.prototypes.heatmap.model import (
     GNN,
@@ -18,6 +15,8 @@ from src.prototypes.heatmap.model import (
 )
 from src.prototypes.heatmap.settings import settings
 from src.prototypes.heatmap.utils import AverageMeter
+from torchinfo import summary
+from tqdm import tqdm
 
 
 def _flow_velocity_loss(model: FlowGNN, batch, generator: torch.Generator | None = None) -> torch.Tensor:

@@ -1,5 +1,4 @@
 import lightning.pytorch as pl
-
 from src.data.data_preprocessing import load_heatmap_dataloaders
 
 

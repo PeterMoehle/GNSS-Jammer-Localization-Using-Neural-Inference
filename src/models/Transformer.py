@@ -1,33 +1,12 @@
 import warnings
-from types import NoneType
 
 import torch
 import torch.nn.functional as F
 from torch import nn
-from torch._tensor import Tensor
-from torch.nn import Linear
-from torch.nn.modules.dropout import Dropout
-from torch.nn.modules.linear import Linear
-from torch_geometric.graphgym import init_weights
-from torch_geometric.nn import (
-    GAT,
-    GCN,
-    MLP,
-    PNA,
-    AttentionalAggregation,
-    GATConv,
-    global_max_pool,
-)
-from torch_geometric.nn.aggr.attention import AttentionalAggregation
 
 warnings.filterwarnings('ignore', category=UserWarning)
 
 import math
-
-from torch_geometric.nn import global_mean_pool
-
-from src.prototypes.heatmap.settings import settings
-
 
 STRIDE = 4
 FEAT_DIM = 9

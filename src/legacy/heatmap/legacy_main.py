@@ -5,26 +5,25 @@ import random
 from pathlib import Path
 
 import torch
-from torch import nn
-from torch.optim.lr_scheduler import OneCycleLR
-
 import wandb
-from torchinfo import summary
 from src.data.data_preprocessing import load_dataloader_v1
 from src.prototypes.heatmap.model import FlowGNN
 from src.prototypes.heatmap.settings import settings
-from src.training.train import (
-    evaluate_flow_positions,
-    run_heatmap_training,
-    train_one_epoch,
-    validate_one_epoch,
-)
 from src.prototypes.heatmap.utils import (
     checkpoint_model,
     configure_logging,
     load_checkpoint,
     set_training_folder,
 )
+from src.training.train import (
+    evaluate_flow_positions,
+    run_heatmap_training,
+    train_one_epoch,
+    validate_one_epoch,
+)
+from torch import nn
+from torch.optim.lr_scheduler import OneCycleLR
+from torchinfo import summary
 
 TRAIN_FILES: list[str | Path] = [
     "new_model_architecture/data/multi_scene_ds/munich_train.h5",

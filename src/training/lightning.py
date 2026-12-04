@@ -3,9 +3,8 @@ import math
 import lightning.pytorch as pl
 import torch
 import torch.nn.functional as F
-from torch.optim.lr_scheduler import OneCycleLR
-
 from src.data.gnss_runs import SCALE, augment_batch
+from torch.optim.lr_scheduler import OneCycleLR
 
 K68 = -2 * math.log(0.32)
 FLOW_SAMPLES = 64

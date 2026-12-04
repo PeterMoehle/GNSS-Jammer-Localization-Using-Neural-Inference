@@ -1,8 +1,7 @@
 import lightning.pytorch as pl
 import torch
-from torch.optim.lr_scheduler import OneCycleLR
-
 from src.prototypes.heatmap.model import decode_heatmap, jammer_loss
+from torch.optim.lr_scheduler import OneCycleLR
 
 
 class HeatmapLightningModule(pl.LightningModule):

@@ -30,7 +30,6 @@ from sionna import rt
 from sionna.rt import PathSolver, PlanarArray, Receiver, Transmitter, load_scene
 from tqdm import tqdm
 
-
 PlacementType = Literal["random", "spread", "lhs"]
 
 

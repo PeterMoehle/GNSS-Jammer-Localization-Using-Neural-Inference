@@ -10,13 +10,11 @@ from typing import Any
 import h5py
 import numpy as np
 import torch
-from torch_geometric.data import Batch
-
+from src.data.data_preprocessing import CLEAN, JammerH5Dataset
 from src.prototypes.heatmap.data.dataloader import (
     SionnaMultiSceneDataset,
     make_snapshot,
 )
-from src.data.data_preprocessing import CLEAN, JammerH5Dataset
 from src.prototypes.heatmap.model import (
     GNN,
     FlowGNN,
@@ -25,6 +23,7 @@ from src.prototypes.heatmap.model import (
     decode_heatmap,
 )
 from src.prototypes.heatmap.settings import settings
+from torch_geometric.data import Batch
 
 
 def _checkpoint_state(path: Path, device: torch.device) -> tuple[dict[str, torch.Tensor], dict[str, Any]]:

@@ -8,17 +8,16 @@ from pathlib import Path
 import h5py
 import numpy as np
 import torch
-from torch.utils.data import ConcatDataset, random_split
-from torch.utils.data import DataLoader as TorchDataLoader
-from torch.utils.data import Dataset as TorchDataset
-from torch_geometric.loader import DataLoader
-from torch_geometric.loader.dataloader import DataLoader
-
 from src.prototypes.heatmap.data.dataloader import (
     SionnaMultiSceneDataset,
     SnapshotDataset,
 )
 from src.prototypes.heatmap.settings import settings
+from torch.utils.data import ConcatDataset, random_split
+from torch.utils.data import DataLoader as TorchDataLoader
+from torch.utils.data import Dataset as TorchDataset
+from torch_geometric.loader import DataLoader
+from torch_geometric.loader.dataloader import DataLoader
 
 
 def _load_dataset(filepaths: list[str |Path])-> SionnaMultiSceneDataset:
