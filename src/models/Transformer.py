@@ -12,7 +12,7 @@ STRIDE = 4
 FEAT_DIM = 9
 MAP_CHANNELS = 3
 
-
+# Fourier features for encoding spatial coordinates
 class FourierFeatures(nn.Module):
     def __init__(self, n_freqs=8):
         super().__init__()
@@ -128,7 +128,7 @@ class FusionBlock(nn.Module):
         grid = grid + self.conv(grid)
         return grid.flatten(2).transpose(1, 2)
 
-
+# Main Model that is being called is here!
 class JammerHeatmapNet(nn.Module):
     """Map-conditioned sensor-set model predicting an XY posterior heatmap."""
 
@@ -175,7 +175,7 @@ class JammerHeatmapNet(nn.Module):
         )
 
     def forward(self, sensor_feats, sensor_valid, map_in):
-        batch_size = sensor_feats.shape[0]
+        batch_size = sensor_feats.shape[0] #Get Batch size? (Shouldn't we get it from somewhere else?)
         padded_map = F.pad(
             map_in, (0, self.Wp - self.W, 0, self.Hp - self.H)
         )

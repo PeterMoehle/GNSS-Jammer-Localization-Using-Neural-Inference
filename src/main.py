@@ -1,9 +1,11 @@
 import argparse
+from data.data_preprocessing import JammerH5Dataset
 import glob
 import os
 import sys
 from pathlib import Path
 
+from src.models.Transformer import JammerHeatmapNet
 import lightning.pytorch as pl
 import torch
 import yaml
@@ -155,10 +157,9 @@ def main(argv=None):
             workers=args.workers,
         )
         data.setup("fit")
-        reference = data.reference
+        reference: JammerH5Dataset | None = data.reference
         if reference is None:
             raise RuntimeError("Heatmap data setup did not provide a reference dataset")
-        from src.prototypes.heatmap.model import JammerHeatmapNet
 
         heatmap_model = JammerHeatmapNet(
             grid_hw=reference.grid_hw,

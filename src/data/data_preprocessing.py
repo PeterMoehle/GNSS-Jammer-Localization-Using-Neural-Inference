@@ -8,11 +8,10 @@ from pathlib import Path
 import h5py
 import numpy as np
 import torch
-from src.prototypes.heatmap.data.dataloader import (
+from src.data.generation.dataloader import (
     SionnaMultiSceneDataset,
     SnapshotDataset,
 )
-from src.prototypes.heatmap.settings import settings
 from torch.utils.data import ConcatDataset, random_split
 from torch.utils.data import DataLoader as TorchDataLoader
 from torch.utils.data import Dataset as TorchDataset
@@ -35,6 +34,8 @@ def _load_dataset(filepaths: list[str |Path])-> SionnaMultiSceneDataset:
 def load_dataloader_v1(
     train_dataset_filepaths: list[str | Path],
     test_dataset_filepaths: list[str | Path],
+    batch_size: int
+
 ) -> tuple[DataLoader, DataLoader, DataLoader]:
     """
     Load the Dataloaders for train, val, and test for a "Row Based Dataset".
@@ -58,21 +59,21 @@ def load_dataloader_v1(
 
     train_dataloader: DataLoader = DataLoader(
         dataset=train_snapshot_dataset,
-        batch_size=settings.BATCH_SIZE,
+        batch_size=batch_size,
         shuffle=True,
         num_workers=min(4, os.cpu_count() or 1),
         pin_memory=torch.cuda.is_available(),
     )
     val_dataloader: DataLoader = DataLoader(
         dataset=val_snapshot_dataset,
-        batch_size=settings.BATCH_SIZE,
+        batch_size=batch_size,
         shuffle=False,
         num_workers=min(4, os.cpu_count() or 1),
         pin_memory=torch.cuda.is_available(),
     )
     test_dataloader: DataLoader = DataLoader(
         dataset=test_snapshot_dataset,
-        batch_size=settings.BATCH_SIZE,
+        batch_size=batch_size,
         shuffle=False,
     )
 
@@ -81,6 +82,7 @@ def load_dataloader_v1(
 def load_dataloader_v2(
     train_dataset_filepaths: list[str | Path],
     test_dataset_filepaths: list[str | Path],
+    batch_size: int
 ):
     train_val_dataset: SionnaMultiSceneDataset = _load_dataset(train_dataset_filepaths)
     test_dataset: SionnaMultiSceneDataset = _load_dataset(test_dataset_filepaths)
@@ -94,21 +96,21 @@ def load_dataloader_v2(
     )
     train_dataloader: DataLoader = DataLoader(
         dataset=train_dataset,
-        batch_size=settings.BATCH_SIZE,
+        batch_size=batch_size,
         shuffle=True,
         num_workers=min(4, os.cpu_count() or 1),
         pin_memory=torch.cuda.is_available(),
     )
     val_dataloader: DataLoader = DataLoader(
         dataset=val_dataset,
-        batch_size=settings.BATCH_SIZE,
+        batch_size=batch_size,
         shuffle=False,
         num_workers=min(4, os.cpu_count() or 1),
         pin_memory=torch.cuda.is_available(),
     )
     test_dataloader: DataLoader = DataLoader(
         dataset=test_dataset,
-        batch_size=settings.BATCH_SIZE,
+        batch_size=batch_size,
         shuffle=False,
     )
 
@@ -338,9 +340,9 @@ def _check_heatmap_dataset(ds, checks=20):
 def load_heatmap_dataloaders(
     train_files,
     test_files,
-    batch_size=None,
-    eval_batch_size=None,
-    workers=4,
+    batch_size: int,
+    eval_batch_size: int,
+    workers: int =4,
     check=True,
     ood_test_files=None,
 ) -> tuple[TorchDataLoader, TorchDataLoader, TorchDataLoader, TorchDataLoader | None, JammerH5Dataset]:
@@ -384,8 +386,8 @@ def load_heatmap_dataloaders(
         for dataset in [*val_ds.datasets, *id_test_parts, *ood_test_parts]:
             _check_heatmap_dataset(dataset)
 
-    batch_size = settings.HEATMAP_BATCH_SIZE if batch_size is None else batch_size
-    eval_batch_size = settings.HEATMAP_BATCH_SIZE if eval_batch_size is None else eval_batch_size
+    batch_size = batch_size
+    eval_batch_size = eval_batch_size
     pin_memory = torch.cuda.is_available()
     loader_options = {
         "num_workers": workers,

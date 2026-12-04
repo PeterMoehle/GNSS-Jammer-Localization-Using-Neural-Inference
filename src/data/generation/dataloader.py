@@ -129,11 +129,60 @@ class SionnaMultiSceneDataset(Dataset):
                 pass
 
 
+def make_snapshot(data_point: Data, timestep: int) -> Data:
+    return Data(
+        x=data_point.x,
+        edge_index=data_point.edge_index,
+        edge_attr=data_point.edge_attr,
+
+        rssi=data_point.rssi[timestep],
+        detected_mask=data_point.detected_mask[timestep],
+        dist_to_wcl=data_point.dist_to_wcl[timestep],
+        rssi_diff_neighbor=data_point.rssi_diff_neighbor[timestep],
+
+        # Keep graph-level values as [1, features]
+        wcl_pos=data_point.wcl_pos[timestep].unsqueeze(0),
+        y_pos=data_point.y_pos[timestep].unsqueeze(0),
+        y_vel=data_point.y_vel[timestep].unsqueeze(0),
+
+        timestep=torch.tensor([timestep]),
+        episode_idx=data_point.episode_idx,
+        scene_name=data_point.scene_name,
+    )
+
+
+def expand_time(data_point: Data) -> list[Data]:
+    return [
+        make_snapshot(data_point, timestep)
+        for timestep in range(data_point.rssi.size(0))
+    ]
+
+class SnapshotDataset(Dataset):
+    def __init__(self, episode_dataset):
+        self.episode_dataset = episode_dataset
+        self.indices = []
+
+        # Works with SionnaMultiSceneDataset and torch.utils.data.Subset.
+        for episode_index in range(len(episode_dataset)):
+            episode = episode_dataset[episode_index]
+            num_steps = episode.rssi.shape[0]
+
+            for timestep in range(num_steps):
+                self.indices.append((episode_index, timestep))
+
+    def __len__(self):
+        return len(self.indices)
+
+    def __getitem__(self, index):
+        episode_index, timestep = self.indices[index]
+        episode = self.episode_dataset[episode_index]
+
+        return make_snapshot(episode, timestep)
 # ==============================================================================
 # Usage Example & Batching Verification
 # ==============================================================================
 if __name__ == "__main__":
-    train_files = ["data/sionna_multi_scene/munich_train.h5", "data/sionna_multi_scene/florence_train.h5"]
+    train_files = ["data/multi_scene_ds/munich_train.h5", "data/multi_scene_ds/florence_train.h5"]
 
     # Instantiate Dataset
     train_dataset = SionnaMultiSceneDataset(train_files, rssi_key="rssi_dbm_clamped")
