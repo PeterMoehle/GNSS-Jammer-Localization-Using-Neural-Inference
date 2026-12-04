@@ -18,7 +18,7 @@ from sionna.rt import load_scene
 # 1. Paths & Imports
 # --------------------------------------------------
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parents[2]
 EXTERNALS_DIR = ROOT_DIR / "externals"
 
 for path in [

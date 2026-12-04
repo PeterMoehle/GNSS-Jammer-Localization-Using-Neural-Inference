@@ -6,7 +6,7 @@ import tempfile
 import time
 from pathlib import Path
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parents[2]
 OSM_DIR = ROOT_DIR / "workspace_inputs" / "osm" / "prepared" / "germany"
 
 LOCATIONS = [

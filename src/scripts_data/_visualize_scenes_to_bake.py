@@ -11,7 +11,7 @@ from streamlit_folium import st_folium
 # 1. Paths & Config Setup
 # --------------------------------------------------
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parents[2]
 INPUT_DIR = ROOT_DIR / "workspace_inputs"
 PREPARED_OSM_DIR = INPUT_DIR / "osm" / "prepared"
 CONFIG_PATH = INPUT_DIR / "scene_configs.json"

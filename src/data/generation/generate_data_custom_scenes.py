@@ -1065,12 +1065,12 @@ def generate_scene_dataset(cfg: DataConfig, split_tag: str = "mixed") -> Path:
     return output
 
 
-def main(argv=None) -> Path:
+def main(argv=None) -> None:
     cfg = parse_config(argv)
     output = output_path(cfg)
     if output.exists() and not cfg.overwrite:
         raise FileExistsError(f"{output} already exists (use --overwrite to replace it)")
-    return generate_scene_dataset(cfg)
+    generate_multi_scene_dataset()
 
 
 def generate_multi_scene_dataset(
@@ -1114,7 +1114,7 @@ def generate_multi_scene_dataset(
             samples_per_src=20_000,
             max_num_paths_per_src=250_000,
             roi_center_xy_m=(0.0, 0.0),
-            roi_half_size_m=500.0,
+            roi_half_size_m=300.0,
             roi_mode=roi_mode,
             grid_resolution_m=2.0,
             ground_tolerance_m=0.5,

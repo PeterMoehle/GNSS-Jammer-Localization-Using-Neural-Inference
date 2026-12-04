@@ -1,6 +1,6 @@
 """Episode-specific sensor layouts and batched Sionna RT measurements.
 
-python data/generate_data.py \
+python -m src.data.generation.generate_data \
     --config data/config.json \
     --scene-name munich \
     --roi-mode random \
@@ -31,6 +31,9 @@ from sionna.rt import PathSolver, PlanarArray, Receiver, Transmitter, load_scene
 from tqdm import tqdm
 
 
+PlacementType = Literal["random", "spread", "lhs"]
+
+
 @dataclass(frozen=True)
 class DataConfig:
     scene_name: Literal["munich", "etoile", "florence", "san_francisco"] = "etoile"
@@ -41,21 +44,22 @@ class DataConfig:
     max_depth: int = 3
     diffraction: bool = True
     samples_per_src: int = 20_000
+    max_num_paths_per_src: int = 250_000
     batch_size: int = 8
     roi_center_xy_m: tuple[float, float] = (0.0, 0.0)
-    roi_half_size_m: float = 150.0
-    grid_resolution_m: float = 3.0
+    roi_half_size_m: float = 500.0
+    grid_resolution_m: float = 2.0
     ground_tolerance_m: float = 0.5
-    erosion_iterations: int = 1
+    erosion_iterations: int = 0
     n_sensors: int = 20
     sensor_height_m: float = 1.5
     jammer_height_m: float = 1.5
-    sensor_placement: Literal["random", "spread", "lhs"] = "spread"
+    sensor_placements: tuple[PlacementType, ...] = ("spread", "random", "lhs")
     graph_neighbors: int = 3
     episodes: int = 32
     n_steps: int = 60
     dt_s: float = 1.0
-    speed_mps: float = 1.5
+    speed_mps: float = 5.0
     heading_std_rad: float = 0.25
     seed: int = 42
     test_fraction: float = 0.2
@@ -65,7 +69,7 @@ class DataConfig:
     debug: bool = False
     chunk_episodes: int = 64
     #auto_center_roi: bool = True
-    roi_mode: Literal["manual", "auto", "random"] = "auto"
+    roi_mode: Literal["manual", "auto", "random"] = "random"
 
 
 @dataclass
@@ -74,6 +78,8 @@ class WalkableMap:
     y_m: np.ndarray
     height_m: np.ndarray
     free: np.ndarray
+    street: np.ndarray
+    sensor_area: np.ndarray
     resolution_m: float
 
     def lookup(self, xy: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -89,6 +95,10 @@ class WalkableMap:
 
     def candidates(self) -> np.ndarray:
         iy, ix = np.nonzero(self.free)
+        return np.column_stack((self.x_m[ix], self.y_m[iy]))
+
+    def sensor_candidates(self) -> np.ndarray:
+        iy, ix = np.nonzero(self.sensor_area)
         return np.column_stack((self.x_m[ix], self.y_m[iy]))
 
 
@@ -144,7 +154,8 @@ def load_environment(cfg: DataConfig, rng: np.random.Generator = None) -> tuple[
         raise ValueError("No walkable ground found; adjust ROI / ground tolerance")
     sizes = np.bincount(components.ravel())
     sizes[0] = 0
-    return scene, WalkableMap(x_m, y_m, height, components == sizes.argmax(), cfg.grid_resolution_m)
+    free = components == sizes.argmax()
+    return scene, WalkableMap(x_m, y_m, height, free, free.copy(), ground, cfg.grid_resolution_m)
 
 
 def load_scene_only(cfg: DataConfig) -> rt.Scene:
@@ -199,8 +210,8 @@ def sample_episode_grid(scene: rt.Scene, cfg: DataConfig, rng: np.random.Generat
         sizes = np.bincount(components.ravel())
         sizes[0] = 0
         if sizes.max() >= cfg.n_sensors:
-            # Return the largest connected walkable component
-            return WalkableMap(x_m, y_m, height, components == sizes.argmax(), cfg.grid_resolution_m)
+            free = components == sizes.argmax()
+            return WalkableMap(x_m, y_m, height, free, free.copy(), ground, cfg.grid_resolution_m)
 
     raise ValueError(f"Could not find a valid walkable ground after {max_retries} attempts. Adjust ROI size or constraints.")
 
@@ -209,6 +220,11 @@ def generate_trajectories(grids: list[WalkableMap], cfg: DataConfig, rng: np.ran
     positions = np.empty((cfg.episodes, cfg.n_steps, 3), dtype=np.float32)
     step = cfg.speed_mps * cfg.dt_s
     checks = max(3, int(np.ceil(step / (cfg.grid_resolution_m / 2))) + 1)
+    turn_offsets = np.concatenate([
+        np.linspace(-0.25, 0.25, 9),
+        np.linspace(-np.pi / 2, np.pi / 2, 13),
+        np.linspace(-np.pi, np.pi, 16),
+    ])
 
     for e in range(cfg.episodes):
         grid = grids[e]
@@ -221,13 +237,18 @@ def generate_trajectories(grids: list[WalkableMap], cfg: DataConfig, rng: np.ran
             positions[e, t] = (*xy, z[0] + cfg.jammer_height_m)
             if t == cfg.n_steps - 1 or step == 0:
                 continue
-            for attempt in range(32):
-                angle = (heading + rng.normal(0, cfg.heading_std_rad)
-                         if attempt == 0 else rng.uniform(0, 2 * np.pi))
-                move = step * np.array([np.cos(angle), np.sin(angle)])
-                samples = xy + np.linspace(0, 1, checks)[:, None] * move
-                if grid.lookup(samples)[0].all():
-                    xy, heading = xy + move, angle
+            jitter = rng.normal(0, cfg.heading_std_rad)
+            moved = False
+            for scale in (1.0, 0.5, 0.25):
+                for idx, delta_angle in enumerate(turn_offsets):
+                    angle = heading + jitter + delta_angle if idx < 9 else heading + delta_angle
+                    move = scale * step * np.array([np.cos(angle), np.sin(angle)])
+                    samples = xy + np.linspace(0, 1, checks)[:, None] * move
+                    if grid.lookup(samples)[0].all():
+                        xy, heading = xy + move, angle
+                        moved = True
+                        break
+                if moved:
                     break
 
     velocity = np.zeros_like(positions)
@@ -236,14 +257,16 @@ def generate_trajectories(grids: list[WalkableMap], cfg: DataConfig, rng: np.ran
 
 
 
-def sample_sensor_layout(grid: WalkableMap, cfg: DataConfig, rng: np.random.Generator):
-    candidates = grid.candidates()
+def sample_sensor_layout(
+    grid: WalkableMap, cfg: DataConfig, rng: np.random.Generator, placement_mode: PlacementType
+):
+    candidates = grid.sensor_candidates()
     if not 1 <= cfg.n_sensors <= len(candidates):
         raise ValueError("Invalid n_sensors")
 
-    if cfg.sensor_placement == "random":
+    if placement_mode == "random":
         chosen = rng.choice(len(candidates), cfg.n_sensors, replace=False)
-    elif cfg.sensor_placement == "lhs":
+    elif placement_mode == "lhs":
         sampler = qmc.LatinHypercube(d=2, seed=rng)
         unit_samples = sampler.random(n=cfg.n_sensors)  # (N, 2) in [0, 1]^2
 
@@ -276,16 +299,16 @@ def sample_sensor_layout(grid: WalkableMap, cfg: DataConfig, rng: np.random.Gene
     return sensors, edges
 
 
-def setup_sensors_per_episode(scene: rt.Scene, grids: list[WalkableMap], cfg: DataConfig, rng: np.random.Generator):
-    # Sample layout specific to the individual episode's grid
-    layouts = [sample_sensor_layout(grids[e], cfg, rng) for e in range(cfg.episodes)]
+def setup_sensors_per_episode(grids: list[WalkableMap], cfg: DataConfig, rng: np.random.Generator):
+    modes = cfg.sensor_placements
+    episode_modes = [modes[e % len(modes)] for e in rng.permutation(cfg.episodes)]
+    layouts = [
+        sample_sensor_layout(grids[e], cfg, rng, placement_mode=episode_modes[e])
+        for e in range(cfg.episodes)
+    ]
     sensors = np.stack([s for s, _ in layouts])
     edges = [edge for _, edge in layouts]
-    
-    # Initialize the Sionna receivers in the scene (their positions will be updated per batch during RT)
-    for i, pos in enumerate(sensors[0]):
-        scene.add(Receiver(name=f"sensor_{i:03d}", position=pos.tolist()))
-    return sensors, edges
+    return sensors, edges, episode_modes
 
 
 def compute_edge_attributes(sensors: np.ndarray, edges: np.ndarray) -> np.ndarray:
@@ -298,21 +321,21 @@ def compute_edge_attributes(sensors: np.ndarray, edges: np.ndarray) -> np.ndarra
     
 
 
-def _path_statistics(paths, n_rx: int, batch_size: int):
-    """Reduce per-path RT tensors on the active Dr.Jit backend; transfer only (N, B)."""
-    valid = paths.valid  # (N, B, P) for synthetic single-antenna arrays
+def _path_statistics(paths, n_rx: int, n_tx: int):
+    """Reduce per-path RT tensors on the active Dr.Jit backend; transfer only (n_rx, n_tx)."""
+    valid = paths.valid
     shape = tuple(valid.shape)
-    if len(shape) != 3 or shape[:2] != (n_rx, batch_size):
-        raise RuntimeError(f"Unexpected validity shape: {shape}")
+    if len(shape) != 3 or shape[:2] != (n_rx, n_tx):
+        raise RuntimeError(f"Unexpected validity shape: {shape}, expected ({n_rx}, {n_tx}, P)")
     if shape[-1] == 0:
-        return (np.zeros((n_rx, batch_size), np.float32),
-                np.zeros((n_rx, batch_size), bool),
-                np.zeros((n_rx, batch_size), np.int32))
+        return (np.zeros((n_rx, n_tx), np.float32),
+                np.zeros((n_rx, n_tx), bool),
+                np.zeros((n_rx, n_tx), np.int32))
 
     def no_antenna_axes(tensor, dtype):
         if tuple(tensor.shape) == shape:
             return tensor
-        if tuple(tensor.shape) != (n_rx, 1, batch_size, 1, shape[-1]):
+        if tuple(tensor.shape) != (n_rx, 1, n_tx, 1, shape[-1]):
             raise RuntimeError(f"Unexpected path tensor shape: {tensor.shape}")
         return dr.reshape(dtype, tensor, shape)
 
@@ -325,12 +348,12 @@ def _path_statistics(paths, n_rx: int, batch_size: int):
     )
     los = dr.sum(dr.select(direct, 1, 0), axis=-1) > 0
     count = dr.sum(dr.select(valid, 1, 0), axis=-1)
-    return tuple(np.asarray(x.numpy()).reshape(n_rx, batch_size) for x in (gain, los, count))
+    return tuple(np.asarray(x.numpy()).reshape(n_rx, n_tx) for x in (gain, los, count))
 
 
 def simulate_links(scene: rt.Scene, positions: np.ndarray, sensors: np.ndarray, cfg: DataConfig,
                    checkpoint: Path | None = None):
-    """Simulate (E, T, N) links with one solver and reusable TX slots."""
+    """Simulate (E, T, N) links with reciprocal RT and bounded time batches."""
     if positions.ndim != 3 or positions.shape[-1] != 3:
         raise ValueError("positions must have shape (E, T, 3)")
     E, T, _ = positions.shape
@@ -339,15 +362,15 @@ def simulate_links(scene: rt.Scene, positions: np.ndarray, sensors: np.ndarray, 
     if cfg.batch_size < 1 or not np.isfinite(positions).all() or not np.isfinite(sensors).all():
         raise ValueError("Invalid batch size or non-finite positions")
 
-    N, B = cfg.n_sensors, min(cfg.batch_size, T)
-    names = [f"sensor_{i:03d}" for i in range(N)]
-    if list(scene.receivers) != names:
-        raise ValueError("Unexpected receiver ordering")
-    receivers = [scene.receivers[name] for name in names]
+    N = cfg.n_sensors
     outputs = {key: np.zeros((E, T, N), dtype) for key, dtype in (
         ("path_gain_linear", np.float32), ("los", bool), ("num_paths", np.int32)
     )}
-    state = json.dumps({**asdict(cfg), "overwrite": None}, default=str, sort_keys=True)
+    state = json.dumps(
+        {**asdict(cfg), "overwrite": None, "link_solver": "reciprocal_batched_v1"},
+        default=str,
+        sort_keys=True,
+    )
     first = 0
     if checkpoint is not None and checkpoint.exists():
         with np.load(checkpoint) as saved:
@@ -358,36 +381,53 @@ def simulate_links(scene: rt.Scene, positions: np.ndarray, sensors: np.ndarray, 
         print(f"Checkpoint {checkpoint}: resuming at episode {first} of {E}")
 
     scene.remove(list(scene.transmitters))
-    slots = [Transmitter(name=f"jammer_slot_{i:03d}",
-                         position=positions[0, 0].tolist(), power_dbm=cfg.tx_power_dbm)
-             for i in range(B)]
-    scene.add(slots)
+    scene.remove(list(scene.receivers))
+    batch_size = min(cfg.batch_size, T)
+    tx_slots = [
+        Transmitter(name=f"sensor_tx_{i:03d}", position=sensors[0, i].tolist(), power_dbm=cfg.tx_power_dbm)
+        for i in range(N)
+    ]
+    rx_slots = [
+        Receiver(name=f"jammer_rx_{i:03d}", position=positions[0, i].tolist())
+        for i in range(batch_size)
+    ]
+    scene.add(tx_slots)
+    scene.add(rx_slots)
     solver = PathSolver(deterministic=True)
-    calls = E * ((T + B - 1) // B)
+    calls_per_episode = (T + batch_size - 1) // batch_size
     start_time = perf_counter()
 
     try:
-        with tqdm(total=calls, initial=first * (calls // E), desc=f"Ray tracing ({scene.name if hasattr(scene, 'name') else 'Scene'})", file=sys.stdout, dynamic_ncols=True) as progress:
-            #with tqdm(total=calls, desc="Ray tracing") as progress:
+        with tqdm(total=E * calls_per_episode, initial=first * calls_per_episode,
+                  desc=f"Ray tracing reciprocal ({scene.name if hasattr(scene, 'name') else 'Scene'})",
+                  file=sys.stdout, dynamic_ncols=True) as progress:
             for e in range(first, E):
-                for receiver, pos in zip(receivers, sensors[e]):
-                    receiver.position = mi.Point3f(*map(float, pos))
+                for tx, pos in zip(tx_slots, sensors[e]):
+                    tx.position = mi.Point3f(*map(float, pos))
+                for start in range(0, T, batch_size):
+                    batch = positions[e, start:start + batch_size]
+                    padded_batch = np.concatenate([
+                        batch,
+                        np.repeat(batch[-1:], batch_size - len(batch), axis=0),
+                    ])
+                    for rx, pos in zip(rx_slots, padded_batch):
+                        rx.position = mi.Point3f(*map(float, pos))
 
-                for start in range(0, T, B):
-                    batch = positions[e, start:start + B]
-                    for i, slot in enumerate(slots):
-                        slot.position = mi.Point3f(*map(float, batch[min(i, len(batch) - 1)]))
                     paths = solver(
                         scene, max_depth=cfg.max_depth, samples_per_src=cfg.samples_per_src,
+                        max_num_paths_per_src=cfg.max_num_paths_per_src,
                         synthetic_array=True, los=True, specular_reflection=True,
                         diffuse_reflection=False, refraction=False, diffraction=cfg.diffraction,
                         seed=cfg.seed + e * T + start,
                     )
-                    gain, los, count = _path_statistics(paths, N, B)
+                    gain, los, count = _path_statistics(paths, n_rx=batch_size, n_tx=N)
                     end = start + len(batch)
-                    outputs["path_gain_linear"][e, start:end] = gain.T[:len(batch)]
-                    outputs["los"][e, start:end] = los.T[:len(batch)]
-                    outputs["num_paths"][e, start:end] = count.T[:len(batch)]
+                    outputs["path_gain_linear"][e, start:end] = gain[:len(batch)]
+                    outputs["los"][e, start:end] = los[:len(batch)]
+                    outputs["num_paths"][e, start:end] = count[:len(batch)]
+                    del paths
+                    dr.sync_thread()
+                    dr.flush_malloc_cache()
                     progress.update()
 
                 if checkpoint is not None and (e + 1) % cfg.chunk_episodes == 0 and e + 1 < E:
@@ -395,11 +435,14 @@ def simulate_links(scene: rt.Scene, positions: np.ndarray, sensors: np.ndarray, 
                         np.savez(file, config_json=state, episodes_done=e + 1, **outputs)
                     checkpoint.with_suffix(".tmp").replace(checkpoint)
     finally:
-        scene.remove([slot.name for slot in slots])
+        scene.remove([tx.name for tx in tx_slots])
+        scene.remove([rx.name for rx in rx_slots])
 
     elapsed = perf_counter() - start_time
-    print(f"Solver time: {elapsed:.2f} s | {1000 * elapsed / max(1, (E - first) * T):.2f} ms/position"
-          f" | Calls: {calls} | Backend: {mi.variant()}")
+    done_episodes = max(1, E - first)
+    print(f"Solver time: {elapsed:.2f} s | {1000 * elapsed / (done_episodes * T):.2f} ms/position"
+          f" | Calls: {done_episodes * calls_per_episode} (batch={batch_size})"
+          f" | Backend: {mi.variant()}")
     return outputs
 
 
@@ -431,10 +474,12 @@ def save_dataset(
     grids: list[WalkableMap],
     sensors: np.ndarray,
     edges: list[np.ndarray],
+    episode_modes: list[str],
     positions: np.ndarray,
     velocities: np.ndarray,
     measurements: dict,
     rng: np.random.Generator,
+    split_tag: str = "mixed",
 ) -> Path:
     """Write compressed HDF5 with episode-specific graphs in packed COO format."""
     E, T, N = cfg.episodes, cfg.n_steps, cfg.n_sensors
@@ -460,6 +505,7 @@ def save_dataset(
     ], axis=0)
 
     map_free = np.stack([g.free for g in grids])              # (E, H, W)
+    map_street = np.stack([g.street for g in grids])          # (E, H, W)
     map_height = np.stack([g.height_m for g in grids])        # (E, H, W)
     map_x_m = np.stack([g.x_m for g in grids])                # (E, W)
     map_y_m = np.stack([g.y_m for g in grids])                # (E, H)
@@ -469,6 +515,7 @@ def save_dataset(
     
     datasets = {
         "sensors/positions": sensors,
+        "sensors/placement_modes": np.asarray(episode_modes, dtype=h5py.string_dtype("utf-8")),
         "graph/edge_index": edge_index,
         "graph/edge_attr": edge_attr,
         "graph/edge_ptr": edge_ptr,
@@ -477,6 +524,7 @@ def save_dataset(
         "jammer/time_s": np.arange(T, dtype=np.float32) * cfg.dt_s,
         **{f"measurements/{name}": data for name, data in measurements.items()},
         "map/free": map_free,
+        "map/street": map_street,
         "map/surface_height_m": map_height,
         "map/x_m": map_x_m,
         "map/y_m": map_y_m,
@@ -490,13 +538,22 @@ def save_dataset(
         raise FileExistsError(f"{output} already exists (use --overwrite to replace it)")
     partial = output.with_suffix(".partial.h5")
     with h5py.File(partial, "w") as file:
-        file.attrs["config_json"] = json.dumps(asdict(cfg), default=str, sort_keys=True)
-        for key, value in asdict(cfg).items():
-            file.attrs[key] = str(value) if isinstance(value, Path) else value
+        cfg_dict = asdict(cfg)
+        cfg_dict["sensor_placements"] = list(cfg.sensor_placements)
+        file.attrs["config_json"] = json.dumps(cfg_dict, default=str, sort_keys=True)
+        for key, value in cfg_dict.items():
+            if isinstance(value, Path):
+                file.attrs[key] = str(value)
+            elif isinstance(value, (list, tuple)):
+                file.attrs[key] = json.dumps(value)
+            else:
+                file.attrs[key] = value
         file.attrs.update(
+            split_tag=split_tag,
             axis_order="episode,time_step,sensor",
             graph_format="packed_coo_with_edge_ptr",
             rssi_model="incoherent_path_power_sum",
+            rt_reciprocity="jammer_tx_sensors_rx" if cfg.n_sensors > cfg.n_steps else "sensors_tx_jammer_rx",
             mitsuba_variant=mi.variant(),
             sionna_rt_version=getattr(rt, "__version__", "unknown"),
         )
@@ -505,10 +562,13 @@ def save_dataset(
             chunks = None
             if name in ("sensors/positions", "jammer/positions", "jammer/velocities") or name.startswith("measurements/"):
                 chunks = (min(E, cfg.chunk_episodes), *value.shape[1:])
-            file.create_dataset(
-                name, data=value, compression="gzip", compression_opts=4,
-                shuffle=True, **({"chunks": chunks} if chunks else {}),
-            )
+            if value.dtype.kind != "O":
+                file.create_dataset(
+                    name, data=value, compression="gzip", compression_opts=4, shuffle=True,
+                    **({"chunks": chunks} if chunks else {}),
+                )
+            else:
+                file.create_dataset(name, data=value, **({"chunks": chunks} if chunks else {}))
         file["graph/edge_index"].attrs["axes"] = "source_or_target,edge"
         file["graph/edge_attr"].attrs["columns"] = "dx_m,dy_m,dz_m,distance_m,exp_weight"
         file["graph/edge_ptr"].attrs["description"] = "Edges for episode e: edge_ptr[e]:edge_ptr[e+1]"
@@ -526,6 +586,8 @@ def parse_config(argv=None) -> DataConfig:
         opts = {"default": None, "help": f"Default: {value}"}
         if isinstance(value, bool):
             opts["action"] = argparse.BooleanOptionalAction
+        elif field.name == "sensor_placements":
+            opts.update(type=str, nargs="+", choices=get_args(PlacementType))
         elif isinstance(value, tuple):
             opts.update(type=float, nargs=len(value), metavar=("X", "Y"))
         else:
@@ -533,6 +595,8 @@ def parse_config(argv=None) -> DataConfig:
             if choices := get_args(field.type):
                 opts["choices"] = choices
         parser.add_argument(f"--{field.name.replace('_', '-')}", dest=field.name, **opts)
+    parser.add_argument("--sensor-placement", choices=get_args(PlacementType), default=None,
+                        help="Legacy alias for a single sensor placement mode")
 
     args = vars(parser.parse_args(argv))
     config_file = args.pop("config")
@@ -541,38 +605,47 @@ def parse_config(argv=None) -> DataConfig:
         data = json.loads(config_file.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             parser.error("JSON configuration must be an object")
-        unknown = set(data) - {field.name for field in fields(defaults)}
+        unknown = set(data) - {field.name for field in fields(defaults)} - {"sensor_placement"}
         if unknown:
             parser.error(f"Unknown configuration keys: {sorted(unknown)}")
 
+    config_legacy_placement = data.pop("sensor_placement", None)
+    legacy_placement = args.pop("sensor_placement")
     data.update({name: value for name, value in args.items() if value is not None})
+    if legacy_placement is not None:
+        data["sensor_placements"] = [legacy_placement]
+    elif config_legacy_placement is not None and "sensor_placements" not in data:
+        data["sensor_placements"] = [config_legacy_placement]
     if "output_dir" in data:
         data["output_dir"] = Path(data["output_dir"])
     if "roi_center_xy_m" in data:
         data["roi_center_xy_m"] = tuple(data["roi_center_xy_m"])
+    if "sensor_placements" in data:
+        data["sensor_placements"] = tuple(data["sensor_placements"])
     cfg = DataConfig(**data)
 
     if (min(cfg.episodes, cfg.n_steps, cfg.n_sensors, cfg.batch_size,
-            cfg.samples_per_src, cfg.chunk_episodes) < 1
+            cfg.samples_per_src, cfg.max_num_paths_per_src, cfg.chunk_episodes) < 1
         or min(cfg.frequency_hz, cfg.dt_s, cfg.roi_half_size_m,
                cfg.grid_resolution_m) <= 0
         or cfg.max_depth < 0 or cfg.graph_neighbors < 0 or cfg.erosion_iterations < 0
         or cfg.speed_mps < 0 or cfg.rssi_noise_std_db < 0
         or not 0 <= cfg.test_fraction < 1
         or cfg.scene_name not in get_args(DataConfig.__dataclass_fields__["scene_name"].type)
-        or cfg.sensor_placement not in get_args(DataConfig.__dataclass_fields__["sensor_placement"].type)):
+        or not cfg.sensor_placements
+        or any(mode not in get_args(PlacementType) for mode in cfg.sensor_placements)):
         parser.error("Invalid configuration values; check ranges and scene/placement choices")
     output_path(cfg)  # Validate the output filename before starting ray tracing.
     return cfg
 
 
-def main(argv=None) -> Path:
+def main(argv=None) -> None:
     cfg = parse_config(argv)
     output = output_path(cfg)
     if output.exists() and not cfg.overwrite:
         raise FileExistsError(f"{output} already exists (use --overwrite to replace it)")
 
-    return generate_scene_dataset(cfg)
+    generate_multi_scene_dataset()
 
 
 from pathlib import Path
@@ -660,7 +733,7 @@ def add_measurements_with_mask(links: dict, sensors: np.ndarray, edges: list[np.
         "rssi_time_gradient": rssi_time_gradient,
     }
 
-def generate_scene_dataset(cfg: DataConfig) -> Path:
+def generate_scene_dataset(cfg: DataConfig, split_tag: str = "mixed") -> Path:
     rng_env = np.random.default_rng(cfg.seed)
     scene = load_scene_only(cfg)
 
@@ -674,14 +747,15 @@ def generate_scene_dataset(cfg: DataConfig) -> Path:
     rng_save = np.random.default_rng(cfg.seed + 3)
 
     positions, velocities = generate_trajectories(grids, cfg, rng_traj)
-    sensors, edges = setup_sensors_per_episode(scene, grids, cfg, rng_sens)
+    sensors, edges, episode_modes = setup_sensors_per_episode(grids, cfg, rng_sens)
     checkpoint = output_path(cfg).with_suffix(".links.npz")
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     links = simulate_links(scene, positions, sensors, cfg, checkpoint)
     measurements = add_measurements_with_mask(links, sensors, edges, cfg, rng_meas)
 
     output = save_dataset(
-        cfg, grids, sensors, edges, positions, velocities, measurements, rng_save
+        cfg, grids, sensors, edges, episode_modes, positions, velocities, measurements, rng_save,
+        split_tag=split_tag,
     )
     checkpoint.unlink(missing_ok=True)
     print(f"Saved: {output}")
@@ -691,7 +765,7 @@ def generate_scene_dataset(cfg: DataConfig) -> Path:
 def generate_multi_scene_dataset(
     train_scenes: list[str] = ["munich", "florence", "san_francisco"],
     test_scene: str = "etoile",
-    episodes_per_scene: int = 100,
+    episodes_per_scene: int = 1000,
     output_dir: str = "data/multi_scene_ds",
     roi_mode: Literal["manual", "auto", "random"] = "random"
 ):
@@ -723,22 +797,22 @@ def generate_multi_scene_dataset(
             max_depth=3,
             diffraction=True,
             samples_per_src=20_000,
-            batch_size=8,
+            batch_size=4,
             roi_center_xy_m=(0.0, 0.0),
-            roi_half_size_m=150.0,
+            roi_half_size_m=500.0,
             roi_mode=roi_mode,
-            grid_resolution_m=3.0,
+            grid_resolution_m=2.0,
             ground_tolerance_m=0.5,
-            erosion_iterations=1,
+            erosion_iterations=0,
             n_sensors=20,
             sensor_height_m=1.5,
             jammer_height_m=1.5,
-            sensor_placement="spread",
+            sensor_placements=("spread", "random", "lhs"),
             graph_neighbors=3,
             episodes=episodes_per_scene,
             n_steps=60,
             dt_s=1.0,
-            speed_mps=1.5,
+            speed_mps=5.0,
             heading_std_rad=0.25,
             seed=42 + idx * 100,
             test_fraction=0.2,
@@ -749,8 +823,9 @@ def generate_multi_scene_dataset(
             chunk_episodes=64,
         )
 
-        generate_scene_dataset(cfg)
-        #dr.drjit_malloc_trim()  # Frees Dr.Jit memory caches
+        generate_scene_dataset(cfg, split_tag=split_type)
+        # dr.drjit_malloc_trim()  # Frees Dr.Jit memory caches
+
         gc.collect()
 
 if __name__ == "__main__":

@@ -27,6 +27,7 @@ dependencies = [
     "pydeck>=0.9.3",
     "pyvista>=0.49.1",
     "pyyaml>=6.0.3",
+    "scipy>=1.14.0",
     "rasterio>=1.5.2",
     "scikit-learn>=1.9.1",
     "sionna-rt>=2.2.0",
@@ -41,6 +42,7 @@ dependencies = [
     "torchinfo>=1.8.0",
     "pydantic-settings>=2.16.3",
     "wandb>=0.31.2",
+    "lightning>=2.6.6",
 ]
 
 [[tool.uv.index]]

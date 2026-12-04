@@ -1,6 +1,6 @@
 """Episode-specific sensor layouts and batched Sionna RT measurements.
 
-python data/generate_data.py \
+python -m src.prototypes.heatmap.data.generate_data \
     --config data/config.json \
     --scene-name munich \
     --roi-mode random \

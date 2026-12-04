@@ -101,7 +101,7 @@ import numpy as np
 # 1. Environment & Path Setup
 # --------------------------------------------------
 
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parents[2]
 EXTERNALS_DIR = ROOT_DIR / "externals"
 
 for path in [

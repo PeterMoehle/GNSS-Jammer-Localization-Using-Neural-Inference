@@ -4,13 +4,9 @@ import argparse
 import json
 import math
 import subprocess
-from collections import defaultdict
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
-BATCH_SIZE = 3  # Start conservatively with 12 GB RAM
-
-ROOT_DIR = Path(__file__).resolve().parent.parent
+ROOT_DIR = Path(__file__).resolve().parents[2]
 
 RAW_DIR = ROOT_DIR / "workspace_inputs" / "osm" / "raw"
 PREPARED_DIR = ROOT_DIR / "workspace_inputs" / "osm" / "prepared"
@@ -34,35 +30,15 @@ REGIONS = {
 # --------------------------------------------------
 # SceneBaker-relevant OSM tags
 # --------------------------------------------------
-#FILTERS = [
-#    "a/building",
-#    "a/building:part",
-#
-#    "w/highway=primary,primary_link,trunk,trunk_link,"
-#    "secondary,secondary_link,tertiary,tertiary_link,"
-#    "residential,living_street,service,unclassified,"
-#    "track,rest_area,construction,pedestrian,footway,"
-#    "bridleway,cycleway,steps,path",
-#
-#    "a/natural=water,wood,tree,tree_row,shrubbery,heath,grassland,scrub",
-#    "a/water",
-#    "a/landuse=forest,grass,shrubs,flowerbed",
-#    "a/leisure=park,garden,pitch",
-#]
-
 FILTERS = [
     "a/building",
     "a/building:part",
 
-    "w/highway=motorway,motorway_link,primary,primary_link,trunk,trunk_link,"
+    "w/highway=primary,primary_link,trunk,trunk_link,"
     "secondary,secondary_link,tertiary,tertiary_link,"
     "residential,living_street,service,unclassified,"
     "track,rest_area,construction,pedestrian,footway,"
     "bridleway,cycleway,steps,path",
-
-    "a/highway=pedestrian,platform",
-    "w/railway=rail,light_rail,subway,tram,narrow_gauge,monorail,funicular",
-    "a/railway=platform",
 
     "a/natural=water,wood,tree,tree_row,shrubbery,heath,grassland,scrub",
     "a/water",
@@ -70,8 +46,8 @@ FILTERS = [
     "a/leisure=park,garden,pitch",
 ]
 
-#SMART_TAGS = "building,building:part,landuse,natural,water,leisure"
-SMART_TAGS = "building,building:part,landuse,natural,water,leisure,highway,railway"
+SMART_TAGS = "building,building:part,landuse,natural,water,leisure"
+
 
 # --------------------------------------------------
 # Tile-size selection
@@ -189,129 +165,47 @@ def extract(source: Path, output: Path, bbox):
 # --------------------------------------------------
 # Build one tile level
 # --------------------------------------------------
-# --------------------------------------------------
-# Extract multiple tiles in one Osmium process
-# --------------------------------------------------
-
-def extract_batch(source: Path, jobs: list, output_dir: Path):
-    if not jobs:
-        return
-
-    # Temporary output directory ensures interrupted batches
-    # never leave incomplete files in the final cache.
-    with TemporaryDirectory(dir=output_dir) as tmp:
-        tmp = Path(tmp)
-
-        config = {
-            "directory": str(tmp),
-            "extracts": [
-                {"output": output.name, "bbox": bbox}
-                for output, bbox in jobs
-            ],
-        }
-
-        config_file = tmp / "extracts.json"
-        config_file.write_text(json.dumps(config))
-
-        subprocess.run(
-            [
-                "osmium", "extract",
-                "-c", str(config_file),
-                "-s", "smart",
-                "-S", f"tags={SMART_TAGS}",
-                "--set-bounds",
-                str(source),
-            ],
-            check=True,
-        )
-
-        # Publish results only after the entire batch succeeds.
-        for output, _ in jobs:
-            temporary_file = tmp / output.name
-
-            if not valid(temporary_file):
-                raise RuntimeError(f"Invalid generated tile: {temporary_file}")
-
-            temporary_file.replace(output)
-
-
-# --------------------------------------------------
-# Process batches, with automatic OOM fallback
-# --------------------------------------------------
-
-def process_batches(source: Path, jobs: list, output_dir: Path):
-    for start in range(0, len(jobs), BATCH_SIZE):
-        batch = jobs[start:start + BATCH_SIZE]
-
-        try:
-            extract_batch(source, batch, output_dir)
-
-        except subprocess.CalledProcessError as exc:
-            if exc.returncode not in (-9, 137) or len(batch) == 1:
-                raise
-
-            print(f"\n[!] Batch killed, retrying {len(batch)} tiles individually")
-
-            for job in batch:
-                extract_batch(source, [job], output_dir)
-
-
-# --------------------------------------------------
-# Build tile level efficiently
-# --------------------------------------------------
-
 def build_level(region_dir: Path, bounds, degree: float, parent_degree: float | None, source: Path):
     output_dir = region_dir / f"tiles_{tile_label(degree)}"
-    output_dir.mkdir(parents=True, exist_ok=True)
-
     complete_file = output_dir / ".complete"
-    indices = list(tile_indices(bounds, degree))
 
-    if complete_file.exists() and all(
-        valid(output_dir / tile_name(lat_i, lon_i)) for lat_i, lon_i in indices
-    ):
+    if complete_file.exists():
         print(f"[✓] {degree:g}° tiles already complete")
         return output_dir
 
-    complete_file.unlink(missing_ok=True)
+    indices = list(tile_indices(bounds, degree))
 
-    parent_dir = region_dir / f"tiles_{tile_label(parent_degree)}" if parent_degree else None
-    jobs_by_parent = defaultdict(list)
+    print(f"[+] Building {len(indices)} x {degree:g}° tiles")
 
-    for lat_i, lon_i in indices:
+    parent_dir = None
+    if parent_degree is not None:
+        parent_dir = region_dir / f"tiles_{tile_label(parent_degree)}"
+
+    for n, (lat_i, lon_i) in enumerate(indices, start=1):
         output = output_dir / tile_name(lat_i, lon_i)
 
         if valid(output):
             continue
 
-        lat0, lon0 = lat_i * degree, lon_i * degree
-        bbox = [lon0, lat0, lon0 + degree, lat0 + degree]
+        lat0 = lat_i * degree
+        lon0 = lon_i * degree
 
         tile_source = source
 
         if parent_dir is not None:
-            parent_lat = math.floor((lat0 + 1e-9) / parent_degree)
-            parent_lon = math.floor((lon0 + 1e-9) / parent_degree)
-            tile_source = parent_dir / tile_name(parent_lat, parent_lon)
+            parent_lat_i = math.floor((lat0 + 1e-9) / parent_degree)
+            parent_lon_i = math.floor((lon0 + 1e-9) / parent_degree)
+
+            tile_source = parent_dir / tile_name(parent_lat_i, parent_lon_i)
 
             if not valid(tile_source):
                 raise FileNotFoundError(f"Missing parent tile: {tile_source}")
 
-        jobs_by_parent[tile_source].append((output, bbox))
+        print(f"\r    {n}/{len(indices)}", end="", flush=True)
 
-    total = sum(len(jobs) for jobs in jobs_by_parent.values())
-    print(f"[+] {degree:g}°: {total} missing tiles, batch size={BATCH_SIZE}")
+        extract(tile_source, output, (lon0, lat0, lon0 + degree, lat0 + degree))
 
-    done = 0
-
-    for tile_source, jobs in jobs_by_parent.items():
-        process_batches(tile_source, jobs, output_dir)
-
-        done += len(jobs)
-        print(f"    {done}/{total} tiles completed")
-
-    if not all(valid(output_dir / tile_name(a, b)) for a, b in indices):
-        raise RuntimeError(f"Incomplete {degree:g}° tile level")
+    print()
 
     complete_file.touch()
     return output_dir

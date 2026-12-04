@@ -40,7 +40,7 @@ Later:
 One call generates one scene. Every `DataConfig` field is a command line option (`--help` lists them); options override the values of an optional `--config` JSON file.
 
 ```
-python data/generate_data.py --config data/config.json --scene-name munich --roi-mode random --episodes 500 --output-name munich_train.h5
+uv run python -m src.data.generation.generate_data --config data/config.json --scene-name munich --roi-mode random --episodes 500 --output-name munich_train.h5
 ```
 
 - `--roi-mode random` samples a new ROI per episode, `auto` uses the scene centre and `manual` uses `--roi-center-xy-m X Y`. Every mode stores one map per episode.
